@@ -838,11 +838,7 @@ impl Board {
   /// Returns the square of the king for `color`, if present.
   pub fn king_square(&self, color: Color) -> Option<usize> {
     let bb = self.pieces[color as usize][Piece::King as usize];
-    if bb == 0 {
-      None
-    } else {
-      Some(lsb_bit(bb))
-    }
+    if bb == 0 { None } else { Some(lsb_bit(bb)) }
   }
 
   /// Returns `true` if `color`'s king is currently in check.
@@ -1638,11 +1634,7 @@ impl TranspositionTable {
   #[inline(always)]
   pub fn probe(&self, key: u64) -> Option<TTEntry> {
     let entry = self.entries[(key as usize) & self.mask]?;
-    if entry.key == key {
-      Some(entry)
-    } else {
-      None
-    }
+    if entry.key == key { Some(entry) } else { None }
   }
 
   #[inline(always)]
