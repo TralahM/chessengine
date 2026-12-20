@@ -460,8 +460,14 @@ mod board_tests {
   fn test_start_pos() {
     let board = Board::start_pos();
 
-    assert_eq!(board.occupancies[Color::White as usize], RANK_1 | RANK_2);
-    assert_eq!(board.occupancies[Color::Black as usize], RANK_7 | RANK_8);
+    assert_eq!(
+      board.occupancies[Color::White as usize],
+      RANK_1 | RANK_2
+    );
+    assert_eq!(
+      board.occupancies[Color::Black as usize],
+      RANK_7 | RANK_8
+    );
     assert_eq!(board.all_pieces().count_ones(), 32);
     assert_eq!(board.side_to_move, Color::White);
     assert_eq!(board.castling_rights, 0b1111);
@@ -619,14 +625,16 @@ impl Board {
 
     // 5. Halfmove clock (optional in some minimal FEN strings, defaults to 0)
     if let Some(hm) = parts.get(4) {
-      board.halfmove_clock =
-        hm.parse().map_err(|_| format!("Invalid halfmove clock '{}'", hm))?;
+      board.halfmove_clock = hm
+        .parse()
+        .map_err(|_| format!("Invalid halfmove clock '{}'", hm))?;
     }
 
     // 6. Fullmove number (optional, defaults to 1)
     if let Some(fm) = parts.get(5) {
-      board.fullmove_number =
-        fm.parse().map_err(|_| format!("Invalid fullmove number '{}'", fm))?;
+      board.fullmove_number = fm
+        .parse()
+        .map_err(|_| format!("Invalid fullmove number '{}'", fm))?;
     }
 
     board.update_occupancies();
@@ -838,11 +846,7 @@ impl Board {
   /// Returns the square of the king for `color`, if present.
   pub fn king_square(&self, color: Color) -> Option<usize> {
     let bb = self.pieces[color as usize][Piece::King as usize];
-    if bb == 0 {
-      None
-    } else {
-      Some(lsb_bit(bb))
-    }
+    if bb == 0 { None } else { Some(lsb_bit(bb)) }
   }
 
   /// Returns `true` if `color`'s king is currently in check.
@@ -1385,8 +1389,11 @@ pub fn square_to_uci(sq: usize) -> String {
 
 impl Move {
   pub fn to_uci(self) -> String {
-    let mut s =
-      format!("{}{}", square_to_uci(self.from()), square_to_uci(self.to()));
+    let mut s = format!(
+      "{}{}",
+      square_to_uci(self.from()),
+      square_to_uci(self.to())
+    );
     if self.is_promotion() {
       let promo_ch = match self.promotion_piece() {
         Some(Piece::Queen) => 'q',
@@ -1638,11 +1645,7 @@ impl TranspositionTable {
   #[inline(always)]
   pub fn probe(&self, key: u64) -> Option<TTEntry> {
     let entry = self.entries[(key as usize) & self.mask]?;
-    if entry.key == key {
-      Some(entry)
-    } else {
-      None
-    }
+    if entry.key == key { Some(entry) } else { None }
   }
 
   #[inline(always)]
@@ -2166,12 +2169,15 @@ impl SearchState {
     let them = us.flip();
 
     if mv.is_capture() {
-      let attacker =
-        board.find_piece_at(us, mv.from()).unwrap_or(Piece::Pawn) as usize;
+      let attacker = board
+        .find_piece_at(us, mv.from())
+        .unwrap_or(Piece::Pawn) as usize;
       let victim = if mv.flag_bits() == MoveFlag::EnPassant as u16 {
         Piece::Pawn as usize
       } else {
-        board.find_piece_at(them, mv.to()).unwrap_or(Piece::Pawn) as usize
+        board
+          .find_piece_at(them, mv.to())
+          .unwrap_or(Piece::Pawn) as usize
       };
       score += 100_000 + PIECE_VALUES[victim] * 10 - PIECE_VALUES[attacker];
     }
@@ -2405,15 +2411,21 @@ impl fmt::Display for Board {
     }
 
     // File labels aligned to 3-char-wide squares
-    writeln!(f, "     {} a  b  c  d  e  f  g  h {}\n", LABEL_FG, RESET)?;
+    writeln!(
+      f,
+      "     {} a  b  c  d  e  f  g  h {}\n",
+      LABEL_FG, RESET
+    )?;
 
     // State summary block
     let side_str = match self.side_to_move {
       Color::White => "White",
       Color::Black => "Black",
     };
-    let ep_str =
-      self.en_passant.map(square_to_uci).unwrap_or_else(|| "-".to_string());
+    let ep_str = self
+      .en_passant
+      .map(square_to_uci)
+      .unwrap_or_else(|| "-".to_string());
     let in_check = self.is_in_check(self.side_to_move);
 
     let mat_cp = self.material_balance();
@@ -3113,7 +3125,10 @@ impl Board {
     }
 
     // 5 & 6. Halfmove clock and fullmove number
-    fen.push_str(&format!(" {} {}", self.halfmove_clock, self.fullmove_number));
+    fen.push_str(&format!(
+      " {} {}",
+      self.halfmove_clock, self.fullmove_number
+    ));
     fen
   }
 }
