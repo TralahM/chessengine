@@ -838,7 +838,11 @@ impl Board {
   /// Returns the square of the king for `color`, if present.
   pub fn king_square(&self, color: Color) -> Option<usize> {
     let bb = self.pieces[color as usize][Piece::King as usize];
-    if bb == 0 { None } else { Some(lsb_bit(bb)) }
+    if bb == 0 {
+      None
+    } else {
+      Some(lsb_bit(bb))
+    }
   }
 
   /// Returns `true` if `color`'s king is currently in check.
@@ -1634,7 +1638,11 @@ impl TranspositionTable {
   #[inline(always)]
   pub fn probe(&self, key: u64) -> Option<TTEntry> {
     let entry = self.entries[(key as usize) & self.mask]?;
-    if entry.key == key { Some(entry) } else { None }
+    if entry.key == key {
+      Some(entry)
+    } else {
+      None
+    }
   }
 
   #[inline(always)]
@@ -2359,7 +2367,7 @@ impl fmt::Display for Board {
     const LIGHT_BG: &str = "\x1b[48;2;240;217;181m"; // #F0D9B5 (warm cream)
     const DARK_BG: &str = "\x1b[48;2;181;136;99m"; // #B58863 (classic wood)
     const EP_BG: &str = "\x1b[48;2;170;162;58m"; // Highlighted olive for en-passant square
-    const WHITE_FG: &str = "\x1b[1;97m"; // Bold bright white
+    const WHITE_FG: &str = "\x1b[1;95m"; // Bold bright white
     const BLACK_FG: &str = "\x1b[1;38;2;25;25;25m"; // Bold near-black
     const LABEL_FG: &str = "\x1b[1;36m"; // Bold cyan for coordinates
     const RESET: &str = "\x1b[0m";
