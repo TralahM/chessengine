@@ -2235,36 +2235,6 @@ impl SearchState {
   }
 }
 
-/// Runs Iterative Deepening up to `max_depth`, printing UCI `info` lines along
-/// the way.
-pub fn search_iterative(
-  board: &Board,
-  max_depth: u32,
-  state: &mut SearchState,
-) -> Option<Move> {
-  state.clear_heuristics();
-  let mut best_move = None;
-
-  for depth in 1..=max_depth {
-    let score = alpha_beta_tt(board, depth, -INF, INF, 0, true, state);
-
-    if let Some(entry) = state.tt.probe(board.hash) {
-      if let Some(mv) = entry.best_move {
-        best_move = Some(mv);
-        println!(
-          "info depth {} score cp {} nodes {} pv {}",
-          depth,
-          score,
-          state.nodes,
-          mv.to_uci()
-        );
-      }
-    }
-  }
-
-  best_move
-}
-
 #[cfg(test)]
 mod magic_tests {
   use super::*;
@@ -2528,231 +2498,6 @@ fn lmr_reduction(depth: u32, moves_searched: usize) -> u32 {
   } else {
     1
   }
-}
-
-/// Negamax with Alpha-Beta pruning, Transposition Table, and Quiescence Search.
-pub fn alpha_beta_tt(
-  board: &Board,
-  depth: u32,
-  mut alpha: i32,
-  beta: i32,
-  ply: usize,
-  allow_null: bool,
-  state: &mut SearchState,
-) -> i32 {
-  state.nodes += 1;
-  let orig_alpha = alpha;
-  let is_pv = beta - alpha > 1;
-  let in_check = board.is_in_check(board.side_to_move);
-  let mut tt_move = None;
-
-  // 0. Draw detection: 50-move rule & repetition inside the search tree
-  if ply > 0 {
-    if board.halfmove_clock >= 100
-      || state.is_repetition(board.hash, board.halfmove_clock)
-    {
-      return 0;
-    }
-  }
-
-  // 1. Probe Transposition Table
-  if let Some(entry) = state.tt.probe(board.hash) {
-    tt_move = entry.best_move;
-    if entry.depth >= depth && ply > 0 && !is_pv {
-      let mut score = entry.score;
-      if score > MATE_SCORE - 1000 {
-        score -= ply as i32;
-      } else if score < -MATE_SCORE + 1000 {
-        score += ply as i32;
-      }
-
-      match entry.flag {
-        TTFlag::Exact => return score,
-        TTFlag::Alpha if score <= alpha => return alpha,
-        TTFlag::Beta if score >= beta => return beta,
-        _ => {},
-      }
-    }
-  }
-
-  // 2. Drop into Quiescence Search at horizon (extend 1 ply if in check)
-  if depth == 0 {
-    return quiescence(board, alpha, beta);
-  }
-
-  // 3. Null Move Pruning (NMP)
-  // Skip at root (ply == 0), in PV nodes, while in check, or in pawn-only
-  // endgames.
-  const NULL_MOVE_R: u32 = 2;
-  if allow_null
-    && ply > 0
-    && !is_pv
-    && !in_check
-    && depth >= 1 + NULL_MOVE_R
-    && board.has_non_pawn_material(board.side_to_move)
-  {
-    let null_board = board.make_null_move();
-    let null_score = -alpha_beta_tt(
-      &null_board,
-      depth - 1 - NULL_MOVE_R,
-      -beta,
-      -beta + 1,
-      ply + 1,
-      false, // Prevent consecutive null moves
-      state,
-    );
-
-    if null_score >= beta {
-      // Avoid returning unverified mate scores from null-move cutoffs
-      return if null_score >= MATE_SCORE - 1000 {
-        beta
-      } else {
-        null_score
-      };
-    }
-  }
-
-  // 4. Generate & order moves (TT move -> MVV-LVA -> Promotions -> Killers ->
-  //    History)
-  let mut moves = board.generate_pseudo_legal_moves();
-  moves.sort_by_cached_key(|&mv| -state.score_move(board, mv, tt_move, ply));
-
-  let mut legal_moves = 0usize;
-  let mut best_score = -INF;
-  let mut best_move = None;
-
-  for mv in moves {
-    if let Some(next) = board.make_move(mv) {
-      legal_moves += 1;
-      state.rep_stack.push(next.hash);
-      let is_quiet = !mv.is_capture() && !mv.is_promotion();
-      let gives_check = next.is_in_check(next.side_to_move);
-      let is_killer = ply < MAX_PLY
-        && (state.killers[ply][0] == Some(mv)
-          || state.killers[ply][1] == Some(mv));
-
-      let mut score;
-
-      if legal_moves == 1 {
-        // First move is searched with full window and full depth
-        score =
-          -alpha_beta_tt(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
-      } else {
-        // 5. Late Move Reductions (LMR) on late, non-tactical, non-killer moves
-        let can_reduce = depth >= 3
-          && legal_moves >= 4
-          && is_quiet
-          && !in_check
-          && !gives_check
-          && !is_killer;
-
-        if can_reduce {
-          let r = lmr_reduction(depth, legal_moves);
-          let reduced_depth = depth.saturating_sub(1 + r);
-
-          // Reduced-depth zero-window scout search
-          score = -alpha_beta_tt(
-            &next,
-            reduced_depth,
-            -alpha - 1,
-            -alpha,
-            ply + 1,
-            true,
-            state,
-          );
-
-          // If the reduced search beats alpha, re-search at full depth
-          // (zero-window)
-          if score > alpha {
-            score = -alpha_beta_tt(
-              &next,
-              depth - 1,
-              -alpha - 1,
-              -alpha,
-              ply + 1,
-              true,
-              state,
-            );
-          }
-        } else {
-          // Principal Variation Search (PVS) zero-window scout at full depth
-          score = -alpha_beta_tt(
-            &next,
-            depth - 1,
-            -alpha - 1,
-            -alpha,
-            ply + 1,
-            true,
-            state,
-          );
-        }
-
-        // If a zero-window search raises alpha inside a PV node, re-search with
-        // full window
-        if score > alpha && score < beta {
-          score = -alpha_beta_tt(
-            &next,
-            depth - 1,
-            -beta,
-            -alpha,
-            ply + 1,
-            true,
-            state,
-          );
-        }
-      }
-      state.rep_stack.pop();
-
-      if score > best_score {
-        best_score = score;
-        best_move = Some(mv);
-      }
-      if score > alpha {
-        alpha = score;
-      }
-      if alpha >= beta {
-        if is_quiet {
-          state.record_killer(ply, mv);
-          state.record_history(board.side_to_move, mv, depth);
-        }
-        break; // Beta cutoff
-      }
-    }
-  }
-
-  if legal_moves == 0 {
-    return if in_check {
-      -MATE_SCORE + (ply as i32)
-    } else {
-      0
-    };
-  }
-
-  // 6. Store result in Transposition Table
-  let flag = if best_score <= orig_alpha {
-    TTFlag::Alpha
-  } else if best_score >= beta {
-    TTFlag::Beta
-  } else {
-    TTFlag::Exact
-  };
-
-  let mut stored_score = best_score;
-  if stored_score > MATE_SCORE - 1000 {
-    stored_score += ply as i32;
-  } else if stored_score < -MATE_SCORE + 1000 {
-    stored_score -= ply as i32;
-  }
-
-  state.tt.store(TTEntry {
-    key: board.hash,
-    depth,
-    score: stored_score,
-    flag,
-    best_move,
-  });
-
-  best_score
 }
 
 #[cfg(test)]
@@ -3170,5 +2915,353 @@ mod fen_and_repetition_tests {
       state.is_repetition(board.hash, board.halfmove_clock),
       "Repeated position should be detected on the stack"
     );
+  }
+}
+
+/// Negamax with Alpha-Beta pruning, Transposition Table, and Quiescence Search.
+pub fn alpha_beta_tt(
+  board: &Board,
+  mut depth: u32,
+  mut alpha: i32,
+  beta: i32,
+  ply: usize,
+  allow_null: bool,
+  state: &mut SearchState,
+) -> i32 {
+  state.nodes += 1;
+
+  // 0. Draw detection: 50-move rule & repetition inside the search tree
+  if ply > 0 {
+    if board.halfmove_clock >= 100
+      || state.is_repetition(board.hash, board.halfmove_clock)
+    {
+      return 0;
+    }
+  }
+
+  let in_check = board.is_in_check(board.side_to_move);
+
+  // Check Extension: extend 1 ply when in check (bounded by MAX_PLY to prevent
+  // stack overflow)
+  if in_check && ply < MAX_PLY - 1 {
+    depth += 1;
+  }
+
+  let orig_alpha = alpha;
+  let is_pv = beta - alpha > 1;
+  let mut tt_move = None;
+
+  // 1. Probe Transposition Table
+  if let Some(entry) = state.tt.probe(board.hash) {
+    tt_move = entry.best_move;
+    if entry.depth >= depth && ply > 0 && !is_pv {
+      let mut score = entry.score;
+      if score > MATE_SCORE - 1000 {
+        score -= ply as i32;
+      } else if score < -MATE_SCORE + 1000 {
+        score += ply as i32;
+      }
+
+      match entry.flag {
+        TTFlag::Exact => return score,
+        TTFlag::Alpha if score <= alpha => return alpha,
+        TTFlag::Beta if score >= beta => return beta,
+        _ => {},
+      }
+    }
+  }
+
+  // 2. Drop into Quiescence Search at horizon (guaranteed not to be in check
+  //    here)
+  if depth == 0 {
+    return quiescence(board, alpha, beta);
+  }
+
+  // 3. Null Move Pruning (NMP)
+  const NULL_MOVE_R: u32 = 2;
+  if allow_null
+    && ply > 0
+    && !is_pv
+    && !in_check
+    && depth >= 1 + NULL_MOVE_R
+    && board.has_non_pawn_material(board.side_to_move)
+  {
+    let null_board = board.make_null_move();
+    state.rep_stack.push(null_board.hash);
+    let null_score = -alpha_beta_tt(
+      &null_board,
+      depth - 1 - NULL_MOVE_R,
+      -beta,
+      -beta + 1,
+      ply + 1,
+      false,
+      state,
+    );
+    state.rep_stack.pop();
+
+    if null_score >= beta {
+      return if null_score >= MATE_SCORE - 1000 {
+        beta
+      } else {
+        null_score
+      };
+    }
+  }
+
+  // 4. Order moves (TT move -> MVV-LVA -> Promotions -> Killers -> History)
+  let mut moves = board.generate_pseudo_legal_moves();
+  moves.sort_by_cached_key(|&mv| -state.score_move(board, mv, tt_move, ply));
+
+  let mut legal_moves = 0usize;
+  let mut best_score = -INF;
+  let mut best_move = None;
+
+  for mv in moves {
+    if let Some(next) = board.make_move(mv) {
+      legal_moves += 1;
+      state.rep_stack.push(next.hash);
+
+      let is_quiet = !mv.is_capture() && !mv.is_promotion();
+      let gives_check = next.is_in_check(next.side_to_move);
+      let is_killer = ply < MAX_PLY
+        && (state.killers[ply][0] == Some(mv)
+          || state.killers[ply][1] == Some(mv));
+
+      let mut score;
+
+      if legal_moves == 1 {
+        score =
+          -alpha_beta_tt(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
+      } else {
+        let can_reduce = depth >= 3
+          && legal_moves >= 4
+          && is_quiet
+          && !in_check
+          && !gives_check
+          && !is_killer;
+
+        if can_reduce {
+          let r = lmr_reduction(depth, legal_moves);
+          let reduced_depth = depth.saturating_sub(1 + r);
+
+          score = -alpha_beta_tt(
+            &next,
+            reduced_depth,
+            -alpha - 1,
+            -alpha,
+            ply + 1,
+            true,
+            state,
+          );
+
+          if score > alpha {
+            score = -alpha_beta_tt(
+              &next,
+              depth - 1,
+              -alpha - 1,
+              -alpha,
+              ply + 1,
+              true,
+              state,
+            );
+          }
+        } else {
+          score = -alpha_beta_tt(
+            &next,
+            depth - 1,
+            -alpha - 1,
+            -alpha,
+            ply + 1,
+            true,
+            state,
+          );
+        }
+
+        if score > alpha && score < beta {
+          score = -alpha_beta_tt(
+            &next,
+            depth - 1,
+            -beta,
+            -alpha,
+            ply + 1,
+            true,
+            state,
+          );
+        }
+      }
+
+      state.rep_stack.pop();
+
+      if score > best_score {
+        best_score = score;
+        best_move = Some(mv);
+      }
+      if score > alpha {
+        alpha = score;
+      }
+      if alpha >= beta {
+        if is_quiet {
+          state.record_killer(ply, mv);
+          state.record_history(board.side_to_move, mv, depth);
+        }
+        break;
+      }
+    }
+  }
+
+  if legal_moves == 0 {
+    return if in_check {
+      -MATE_SCORE + (ply as i32)
+    } else {
+      0
+    };
+  }
+
+  // 5. Store result in Transposition Table
+  let flag = if best_score <= orig_alpha {
+    TTFlag::Alpha
+  } else if best_score >= beta {
+    TTFlag::Beta
+  } else {
+    TTFlag::Exact
+  };
+
+  let mut stored_score = best_score;
+  if stored_score > MATE_SCORE - 1000 {
+    stored_score += ply as i32;
+  } else if stored_score < -MATE_SCORE + 1000 {
+    stored_score -= ply as i32;
+  }
+
+  state.tt.store(TTEntry {
+    key: board.hash,
+    depth,
+    score: stored_score,
+    flag,
+    best_move,
+  });
+
+  best_score
+}
+
+/// Runs Iterative Deepening up to `max_depth`, printing UCI `info` lines along
+/// the way.
+pub fn search_iterative(
+  board: &Board,
+  max_depth: u32,
+  state: &mut SearchState,
+) -> Option<Move> {
+  state.clear_heuristics();
+
+  // Ensure root hash is present on the repetition stack
+  if state.rep_stack.last().copied() != Some(board.hash) {
+    state.rep_stack.push(board.hash);
+  }
+
+  let mut best_move = None;
+  let mut prev_score = 0;
+
+  for depth in 1..=max_depth {
+    let mut delta = 35;
+    let (mut alpha, mut beta) =
+      if depth >= 4 && prev_score.abs() < MATE_SCORE - 1000 {
+        (
+          (prev_score - delta).max(-INF),
+          (prev_score + delta).min(INF),
+        )
+      } else {
+        (-INF, INF)
+      };
+
+    let score = loop {
+      let s = alpha_beta_tt(board, depth, alpha, beta, 0, true, state);
+
+      if s <= alpha {
+        // Fail-low: true score is <= alpha; widen lower bound
+        beta = (alpha + beta) / 2;
+        alpha = (s - delta).max(-INF);
+      } else if s >= beta {
+        // Fail-high: true score is >= beta; widen upper bound
+        beta = (s + delta).min(INF);
+      } else {
+        // Score landed strictly inside (alpha, beta)
+        break s;
+      }
+
+      delta *= 2;
+      if delta > 500 {
+        alpha = -INF;
+        beta = INF;
+      }
+    };
+
+    prev_score = score;
+
+    if let Some(entry) = state.tt.probe(board.hash) {
+      if let Some(mv) = entry.best_move {
+        best_move = Some(mv);
+        if score.abs() >= MATE_SCORE - 1000 {
+          let plies_to_mate = MATE_SCORE - score.abs();
+          let moves_to_mate = (plies_to_mate + 1) / 2;
+          let signed_mate = if score > 0 {
+            moves_to_mate
+          } else {
+            -moves_to_mate
+          };
+          println!(
+            "info depth {} score mate {} nodes {} pv {}",
+            depth,
+            signed_mate,
+            state.nodes,
+            mv.to_uci()
+          );
+        } else {
+          println!(
+            "info depth {} score cp {} nodes {} pv {}",
+            depth,
+            score,
+            state.nodes,
+            mv.to_uci()
+          );
+        }
+      }
+    }
+  }
+
+  best_move
+}
+
+#[cfg(test)]
+mod aspiration_and_extension_tests {
+  use super::*;
+
+  #[test]
+  fn test_check_extension_finds_deep_forcing_mate() {
+    // Back-rank / forcing checkmate sequence where check extensions resolve the
+    // mate White: Kg1, Re1, Qd1 | Black: Kg8, Rf8, pawns f7, g7, h7 -> Re8
+    // Rxe8 Rxe8#
+    let fen = "5rk1/5ppp/8/8/8/8/5PPP/3QR1K1 w - - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+
+    let mut state = SearchState::new(18);
+    // Nominal depth 3 (White Re8, Black Rxe8, White Rxe8#)
+    let best = search_iterative(&board, 3, &mut state)
+      .expect("Should find back-rank mate");
+    assert_eq!(best.to_uci(), "e1e8");
+  }
+
+  #[test]
+  fn test_aspiration_windows_handle_tactical_swing() {
+    // Kiwipete tactical middlegame searched to depth 6 with aspiration windows
+    // active
+    let fen =
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+
+    let mut state = SearchState::new(18);
+    let best = search_iterative(&board, 6, &mut state);
+    assert!(best.is_some());
   }
 }
