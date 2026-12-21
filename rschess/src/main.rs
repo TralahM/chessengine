@@ -1,5 +1,4 @@
 fn main() {
-  init_magic_bitboards();
   uci_loop();
 }
 
@@ -946,10 +945,10 @@ impl Board {
       }
 
       // En passant
-      if let Some(ep_sq) = self.en_passant {
-        if get_bit(PAWN_ATTACKS[us_ix][from], ep_sq) {
-          moves.push(Move::new(from, ep_sq, MoveFlag::EnPassant));
-        }
+      if let Some(ep_sq) = self.en_passant
+        && get_bit(PAWN_ATTACKS[us_ix][from], ep_sq)
+      {
+        moves.push(Move::new(from, ep_sq, MoveFlag::EnPassant));
       }
     }
 
@@ -1489,10 +1488,10 @@ impl Board {
       score += 10_000 + PIECE_VALUES[victim] * 10 - PIECE_VALUES[attacker];
     }
 
-    if let Some(promo) = mv.promotion_piece() {
-      if mv.is_promotion() {
-        score += 8_000 + PIECE_VALUES[promo as usize];
-      }
+    if let Some(promo) = mv.promotion_piece()
+      && mv.is_promotion()
+    {
+      score += 8_000 + PIECE_VALUES[promo as usize];
     }
 
     score
@@ -1679,64 +1678,17 @@ fn handle_position(tokens: &[&str], state: &mut SearchState) -> Board {
   if tokens.get(idx) == Some(&"moves") {
     idx += 1;
     while idx < tokens.len() {
-      if let Some(mv) = parse_uci_move(&board, tokens[idx]) {
-        if let Some(next) = board.make_move(mv) {
-          board = next;
-          state.rep_stack.push(board.hash);
-        }
+      if let Some(mv) = parse_uci_move(&board, tokens[idx])
+        && let Some(next) = board.make_move(mv)
+      {
+        board = next;
+        state.rep_stack.push(board.hash);
       }
       idx += 1;
     }
   }
 
   board
-}
-
-/// Main Universal Chess Interface (UCI) loop.
-pub fn uci_loop() {
-  let stdin = io::stdin();
-  let mut stdout = io::stdout();
-  let mut board = Board::start_pos();
-  let mut st = SearchState::new(32);
-
-  for line in stdin.lock().lines().map_while(Result::ok) {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    if tokens.is_empty() {
-      continue;
-    }
-
-    match tokens[0] {
-      "uci" => {
-        println!("id name RustBitboardEngine");
-        println!("id author You");
-        println!("uciok");
-      },
-      "isready" => {
-        println!("readyok");
-      },
-      "ucinewgame" => {
-        board = Board::start_pos();
-        st.rep_stack.clear();
-        st = SearchState::new(32);
-      },
-      "position" => {
-        board = handle_position(&tokens, &mut st);
-      },
-      "go" => {
-        let limits = parse_go_limits(&tokens);
-        if let Some(best) = search_iterative(&board, limits, &mut st) {
-          println!("bestmove {}", best.to_uci());
-        } else {
-          println!("bestmove 0000");
-        }
-      },
-
-      "quit" => break,
-      _ => {},
-    }
-
-    let _ = stdout.flush();
-  }
 }
 
 use std::sync::OnceLock;
@@ -2132,10 +2084,10 @@ impl SearchState {
       score += 100_000 + PIECE_VALUES[victim] * 10 - PIECE_VALUES[attacker];
     }
 
-    if mv.is_promotion() {
-      if let Some(promo) = mv.promotion_piece() {
-        score += 80_000 + PIECE_VALUES[promo as usize];
-      }
+    if mv.is_promotion()
+      && let Some(promo) = mv.promotion_piece()
+    {
+      score += 80_000 + PIECE_VALUES[promo as usize];
     }
 
     // Quiet move ordering: Killers first, then History
@@ -2485,7 +2437,11 @@ mod nmp_lmr_tests {
     .unwrap();
     tactic.hash = tactic.compute_hash();
 
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let limits = SearchLimits {
       depth: Some(6),
       ..Default::default()
@@ -2604,12 +2560,12 @@ impl Board {
     }
 
     // Account for promotion value gain on the initial move
-    if mv.is_promotion() {
-      if let Some(promo) = mv.promotion_piece() {
-        gain[0] +=
-          PIECE_VALUES[promo as usize] - PIECE_VALUES[Piece::Pawn as usize];
-        attacker = promo;
-      }
+    if mv.is_promotion()
+      && let Some(promo) = mv.promotion_piece()
+    {
+      gain[0] +=
+        PIECE_VALUES[promo as usize] - PIECE_VALUES[Piece::Pawn as usize];
+      attacker = promo;
     }
 
     // Track X-ray-capable sliders to refresh diagonal/orthogonal attacks as
@@ -2710,7 +2666,11 @@ mod see_tests {
     // than blundering Queen
     let fen = "4k3/8/3p4/4p3/8/4Q3/8/4K3 w - - 0 1";
     let board = Board::from_fen(fen).unwrap();
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let score = quiescence(&board, -INF, INF, &mut state);
     assert!(
       score >= 680,
@@ -2817,7 +2777,11 @@ mod fen_and_repetition_tests {
 
   #[test]
   fn test_repetition_detection_forces_draw_eval() {
-    let mut state = SearchState::new(16);
+    let mut state = SearchState::new(
+      16,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
 
     // Simulate knight shuffle: Nf3 Nf6 Ng1 Ng8 -> back to start position
     let uci_moves = ["g1f3", "g8f6", "f3g1", "f6g8"];
@@ -2849,12 +2813,11 @@ pub fn alpha_beta_tt(
   state.nodes += 1;
 
   // 0. Draw detection: 50-move rule & repetition inside the search tree
-  if ply > 0 {
-    if board.halfmove_clock >= 100
-      || state.is_repetition(board.hash, board.halfmove_clock)
-    {
-      return 0;
-    }
+  if ply > 0
+    && (board.halfmove_clock >= 100
+      || state.is_repetition(board.hash, board.halfmove_clock))
+  {
+    return 0;
   }
 
   let in_check = board.is_in_check(board.side_to_move);
@@ -2903,7 +2866,7 @@ pub fn alpha_beta_tt(
     && ply > 0
     && !is_pv
     && !in_check
-    && search_depth >= 1 + NULL_MOVE_R
+    && search_depth > NULL_MOVE_R
     && board.has_non_pawn_material(board.side_to_move)
   {
     let null_board = board.make_null_move();
@@ -3122,7 +3085,11 @@ mod aspiration_and_extension_tests {
     );
 
     // Verify the search engine finds 1. Re8+ and the full mate-in-2 PV
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let limits = SearchLimits {
       depth: Some(3),
       ..Default::default()
@@ -3145,7 +3112,11 @@ mod aspiration_and_extension_tests {
     let mut board = Board::from_fen(fen).unwrap();
     board.hash = board.compute_hash();
 
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let limits = SearchLimits {
       depth: Some(6),
       ..Default::default()
@@ -3169,22 +3140,22 @@ pub struct SearchLimits {
   pub winc:      Option<u64>,
   pub binc:      Option<u64>,
   pub movestogo: Option<u32>,
+  pub infinite:  bool,
+  pub ponder:    bool,
 }
 
 impl SearchLimits {
-  /// Calculates the hard deadline for this search based on side to move and
-  /// clock settings.
-  pub fn compute_deadline(&self, side: Color) -> Option<Instant> {
-    let now = Instant::now();
-
-    // 1. Fixed time per move (`go movetime X`)
-    if let Some(mt) = self.movetime {
-      // Reserve a 15ms safety buffer for I/O and thread scheduling
-      let safe_ms = mt.saturating_sub(15).max(1);
-      return Some(now + Duration::from_millis(safe_ms));
+  /// Calculates the allocated thinking `Duration` for this search.
+  pub fn compute_budget(&self, side: Color) -> Option<Duration> {
+    if self.infinite || self.ponder {
+      return None;
     }
 
-    // 2. Game clock (`go wtime X btime Y winc A binc B [movestogo N]`)
+    if let Some(mt) = self.movetime {
+      let safe_ms = mt.saturating_sub(15).max(1);
+      return Some(Duration::from_millis(safe_ms));
+    }
+
     let (time_left, inc) = match side {
       Color::White => (self.wtime, self.winc.unwrap_or(0)),
       Color::Black => (self.btime, self.binc.unwrap_or(0)),
@@ -3192,50 +3163,95 @@ impl SearchLimits {
 
     if let Some(rem_ms) = time_left {
       let moves_to_go = self.movestogo.unwrap_or(30).max(1) as u64;
-      // Allocate 1/N of remaining time + 75% of increment, capped at 50% of
-      // total clock
       let base_alloc = rem_ms / moves_to_go + (inc * 3) / 4;
       let max_alloc = rem_ms / 2;
       let budget_ms = base_alloc.min(max_alloc).saturating_sub(15).max(1);
-      return Some(now + Duration::from_millis(budget_ms));
+      return Some(Duration::from_millis(budget_ms));
     }
 
-    // 3. Depth-only or `go infinite` -> no time deadline
     None
+  }
+
+  /// Calculates the absolute `Instant` deadline from now.
+  pub fn compute_deadline(&self, side: Color) -> Option<Instant> {
+    self
+      .compute_budget(side)
+      .map(|budget| Instant::now() + budget)
   }
 }
 
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+  },
+  thread,
+};
+
 pub struct SearchState {
-  pub tt:        TranspositionTable,
-  pub killers:   [[Option<Move>; 2]; MAX_PLY],
-  pub history:   [[[i32; 64]; 64]; 2],
-  pub rep_stack: Vec<u64>,
-  pub nodes:     u64,
-  pub deadline:  Option<Instant>,
-  pub stopped:   bool,
+  pub tt:             TranspositionTable,
+  pub killers:        [[Option<Move>; 2]; MAX_PLY],
+  pub history:        [[[i32; 64]; 64]; 2],
+  pub rep_stack:      Vec<u64>,
+  pub nodes:          u64,
+  pub deadline:       Option<Instant>,
+  pub pending_budget: Option<Duration>,
+  pub stopped:        bool,
+  pub stop_flag:      Arc<AtomicBool>,
+  pub ponder_flag:    Arc<AtomicBool>,
 }
 
 impl SearchState {
-  pub fn new(tt_size_pow2: usize) -> Self {
+  pub fn new(
+    tt_size_pow2: usize,
+    stop_flag: Arc<AtomicBool>,
+    ponder_flag: Arc<AtomicBool>,
+  ) -> Self {
     Self {
-      tt:        TranspositionTable::new(tt_size_pow2),
-      killers:   [[None; 2]; MAX_PLY],
-      history:   [[[0; 64]; 64]; 2],
+      tt: TranspositionTable::new(tt_size_pow2),
+      killers: [[None; 2]; MAX_PLY],
+      history: [[[0; 64]; 64]; 2],
       rep_stack: Vec::with_capacity(256),
-      nodes:     0,
-      deadline:  None,
-      stopped:   false,
+      nodes: 0,
+      deadline: None,
+      pending_budget: None,
+      stopped: false,
+      stop_flag,
+      ponder_flag,
     }
   }
 
-  /// Checks the clock every 2,048 nodes to avoid syscall overhead.
+  /// Starts the clock countdown from `Instant::now()` if `ponderhit` was
+  /// received. Returns `true` if a transition just occurred.
+  #[inline(always)]
+  pub fn activate_ponderhit(&mut self) -> bool {
+    if self.deadline.is_none()
+      && !self.ponder_flag.load(Ordering::Relaxed)
+      && let Some(budget) = self.pending_budget.take()
+    {
+      self.deadline = Some(Instant::now() + budget);
+      return true;
+    }
+    false
+  }
+
+  /// Checks `stop_flag`, `ponderhit` transitions, and clock deadlines every
+  /// 2,048 nodes.
   #[inline(always)]
   pub fn check_time(&mut self) {
     if (self.nodes & 2047) == 0 {
-      if let Some(deadline) = self.deadline {
-        if Instant::now() >= deadline {
-          self.stopped = true;
-        }
+      if self.stop_flag.load(Ordering::Relaxed) {
+        self.stopped = true;
+        return;
+      }
+
+      self.activate_ponderhit();
+
+      if let Some(deadline) = self.deadline
+        && Instant::now() >= deadline
+      {
+        self.stopped = true;
       }
     }
   }
@@ -3295,10 +3311,20 @@ pub fn search_iterative(
   limits: SearchLimits,
   state: &mut SearchState,
 ) -> Option<Move> {
-  let start_time = Instant::now();
+  let mut start_time = Instant::now();
   state.clear_heuristics();
   state.stopped = false;
-  state.deadline = limits.compute_deadline(board.side_to_move);
+  if limits.ponder {
+    state.ponder_flag.store(true, Ordering::Relaxed);
+    state.deadline = None;
+    let mut normal_limits = limits;
+    normal_limits.ponder = false;
+    state.pending_budget = normal_limits.compute_budget(board.side_to_move);
+  } else {
+    state.ponder_flag.store(false, Ordering::Relaxed);
+    state.pending_budget = None;
+    state.deadline = limits.compute_deadline(board.side_to_move);
+  }
 
   // Ensure root hash is present on the repetition stack
   if state.rep_stack.last().copied() != Some(board.hash) {
@@ -3310,14 +3336,18 @@ pub fn search_iterative(
   let mut prev_score: i32 = 0;
 
   for depth in 1..=max_depth {
+    if state.activate_ponderhit() {
+      start_time = Instant::now();
+    }
+
     // Soft time stop: don't start a new iteration if >60% of allocated time is
     // already spent
-    if depth > 1 {
-      if let Some(deadline) = state.deadline {
-        let total = deadline.saturating_duration_since(start_time);
-        if start_time.elapsed() >= (total * 3) / 5 {
-          break;
-        }
+    if depth > 1
+      && let Some(deadline) = state.deadline
+    {
+      let total = deadline.saturating_duration_since(start_time);
+      if start_time.elapsed() >= (total * 3) / 5 {
+        break;
       }
     }
 
@@ -3456,6 +3486,8 @@ fn parse_go_limits(tokens: &[&str]) -> SearchLimits {
           i += 1;
         }
       },
+      "infinite" => limits.infinite = true,
+      "ponder" => limits.ponder = true,
       _ => {},
     }
     i += 1;
@@ -3486,7 +3518,11 @@ mod time_management_tests {
     let mut board = Board::from_fen(fen).unwrap();
     board.hash = board.compute_hash();
 
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let limits = SearchLimits {
       movetime: Some(100), // 100ms budget
       ..Default::default()
@@ -3520,7 +3556,11 @@ mod pv_tests {
     let mut board = Board::from_fen(fen).unwrap();
     board.hash = board.compute_hash();
 
-    let mut state = SearchState::new(18);
+    let mut state = SearchState::new(
+      18,
+      Arc::new(AtomicBool::new(false)),
+      Arc::new(AtomicBool::new(false)),
+    );
     let limits = SearchLimits {
       depth: Some(3),
       ..Default::default()
@@ -3532,5 +3572,249 @@ mod pv_tests {
 
     let pv_str = state.tt.format_pv(&board, 10);
     assert_eq!(pv_str, "e2e8 c8e8 e1e8");
+  }
+}
+
+#[cfg(test)]
+mod stop_signal_tests {
+  use super::*;
+
+  #[test]
+  fn test_atomic_stop_interrupts_infinite_search() {
+    init_magic_bitboards();
+    let fen =
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let worker_flag = Arc::clone(&stop_flag);
+
+    let handle = thread::spawn(move || {
+      let mut state =
+        SearchState::new(18, worker_flag, Arc::new(AtomicBool::new(false)));
+      let limits = SearchLimits {
+        infinite: true,
+        ..Default::default()
+      };
+      search_iterative(&board, limits, &mut state)
+    });
+
+    // Let the infinite search run for 60ms, then send `stop`
+    thread::sleep(Duration::from_millis(60));
+    let stop_time = Instant::now();
+    stop_flag.store(true, Ordering::Relaxed);
+
+    let best = handle.join().expect("Worker thread panicked");
+    let reaction_time = stop_time.elapsed();
+
+    assert!(
+      best.is_some(),
+      "Interrupted infinite search must still return a best move"
+    );
+    assert!(
+      reaction_time < Duration::from_millis(50),
+      "Search took too long to react to stop signal: {:?}",
+      reaction_time
+    );
+  }
+}
+
+/// Spawns a background thread that reads UCI commands from `reader` without
+/// blocking search. Immediately updates `stop_flag` on `stop`/`quit` and
+/// `ponder_flag` on `ponderhit`.
+pub fn spawn_input_reader<R: BufRead + Send + 'static>(
+  mut reader: R,
+  stop_flag: Arc<AtomicBool>,
+  ponder_flag: Arc<AtomicBool>,
+) -> mpsc::Receiver<String> {
+  let (tx, rx) = mpsc::channel::<String>();
+  thread::spawn(move || {
+    let mut line = String::new();
+    loop {
+      line.clear();
+      match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => {
+          // EOF or closed pipe: interrupt any running search and exit
+          stop_flag.store(true, Ordering::Relaxed);
+          break;
+        },
+        Ok(_) => {
+          let trimmed = line.trim();
+          if trimmed.is_empty() {
+            continue;
+          }
+
+          // In `spawn_input_reader`:
+          match trimmed {
+            "stop" | "quit" => {
+              stop_flag.store(true, Ordering::Relaxed);
+            },
+            "ponderhit" => {
+              ponder_flag.store(false, Ordering::Relaxed);
+            },
+            _ if trimmed.starts_with("go") => {
+              // Clear `stop_flag` at the exact moment `go` arrives in the input
+              // stream, so a `stop` sent *after* this `go` can
+              // never be overwritten!
+              stop_flag.store(false, Ordering::Relaxed);
+            },
+            _ => {},
+          }
+
+          let is_quit = trimmed == "quit";
+          if tx.send(trimmed.to_string()).is_err() || is_quit {
+            break;
+          }
+        },
+      }
+    }
+  });
+
+  rx
+}
+
+/// Executes the main UCI protocol loop over any buffered reader (used by
+/// `uci_loop` and tests).
+pub fn run_uci_with_reader<R: BufRead + Send + 'static>(reader: R) {
+  init_magic_bitboards();
+
+  let stop_flag = Arc::new(AtomicBool::new(false));
+  let ponder_flag = Arc::new(AtomicBool::new(false));
+  let rx = spawn_input_reader(
+    reader,
+    Arc::clone(&stop_flag),
+    Arc::clone(&ponder_flag),
+  );
+
+  let mut stdout = io::stdout();
+  let mut board = Board::start_pos();
+  board.hash = board.compute_hash();
+
+  let mut state =
+    SearchState::new(20, Arc::clone(&stop_flag), Arc::clone(&ponder_flag));
+  state.rep_stack.push(board.hash);
+
+  while let Ok(line) = rx.recv() {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.is_empty() {
+      continue;
+    }
+
+    match tokens[0] {
+      "uci" => {
+        println!("id name RustBitboardEngine");
+        println!("id author TralahM");
+        println!("option name Ponder type check default true");
+        println!("uciok");
+      },
+      "isready" => {
+        println!("readyok");
+      },
+      "ucinewgame" => {
+        board = Board::start_pos();
+        board.hash = board.compute_hash();
+        state = SearchState::new(
+          20,
+          Arc::clone(&stop_flag),
+          Arc::clone(&ponder_flag),
+        );
+        state.rep_stack.push(board.hash);
+      },
+      "position" => {
+        board = handle_position(&tokens, &mut state);
+      },
+      "go" => {
+        let limits = parse_go_limits(&tokens);
+        if let Some(best) = search_iterative(&board, limits, &mut state) {
+          println!("bestmove {}", best.to_uci());
+        } else {
+          println!("bestmove 0000");
+        }
+      },
+      "stop" | "ponderhit" => {
+        // Already handled asynchronously in `spawn_input_reader` via atomic
+        // flags
+      },
+      "quit" => break,
+      _ => {},
+    }
+
+    let _ = stdout.flush();
+  }
+}
+
+/// Entry point for standard UCI communication over `stdin`/`stdout`.
+/// Main Universal Chess Interface (UCI) loop.
+pub fn uci_loop() {
+  run_uci_with_reader(io::BufReader::new(io::stdin()));
+}
+
+#[cfg(test)]
+mod uci_stop_tests {
+  use std::io::Read;
+
+  use super::*;
+
+  /// Simple channel-backed reader for feeding timed UCI commands in tests.
+  struct ChannelReader {
+    rx:  mpsc::Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    pos: usize,
+  }
+
+  impl Read for ChannelReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+      while self.pos >= self.buf.len() {
+        match self.rx.recv() {
+          Ok(chunk) => {
+            self.buf = chunk;
+            self.pos = 0;
+          },
+          Err(_) => return Ok(0), // EOF
+        }
+      }
+      let n = (self.buf.len() - self.pos).min(out.len());
+      out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+      self.pos += n;
+      Ok(n)
+    }
+  }
+
+  #[test]
+  fn test_uci_stop_interrupts_infinite_and_ponder() {
+    // Pre-warm magic tables so debug-mode table generation isn't counted in the
+    // timer
+    init_magic_bitboards();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let reader = io::BufReader::new(ChannelReader {
+      rx,
+      buf: Vec::new(),
+      pos: 0,
+    });
+
+    let uci_thread = thread::spawn(move || {
+      run_uci_with_reader(reader);
+    });
+
+    tx.send(b"uci\nisready\nposition startpos\ngo infinite\n".to_vec())
+      .unwrap();
+    thread::sleep(Duration::from_millis(50));
+
+    // 1. Interrupt `go infinite` and give it a brief moment to unwind
+    let t0 = Instant::now();
+    tx.send(b"stop\n".to_vec()).unwrap();
+    thread::sleep(Duration::from_millis(20));
+
+    // 2. Start `go ponder`, let it search for 50ms, then interrupt it
+    tx.send(b"go ponder wtime 60000 btime 60000\n".to_vec())
+      .unwrap();
+    thread::sleep(Duration::from_millis(50));
+    tx.send(b"stop\nquit\n".to_vec()).unwrap();
+
+    uci_thread
+      .join()
+      .expect("UCI thread should exit cleanly");
+    assert!(t0.elapsed() < Duration::from_millis(500));
   }
 }
