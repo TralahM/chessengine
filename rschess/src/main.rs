@@ -1442,34 +1442,372 @@ const KNIGHT_PST: [i32; 64] = [
   -40, -50, -40, -30, -30, -30, -30, -40, -50,
 ];
 
+const PHASE_WEIGHTS: [i32; 6] = [0, 1, 1, 2, 4, 0];
+const MAX_PHASE: i32 = 24;
+
+const MG_PIECE_VALUES: [i32; 6] = [82, 337, 365, 477, 1025, 20_000];
+const EG_PIECE_VALUES: [i32; 6] = [94, 281, 297, 512, 936, 20_000];
+
+const MG_PAWN_PST: [i32; 64] = [
+  0, 0, 0, 0, 0, 0, 0, 0, -35, -1, -20, -23, -15, 24, 38, -22, -26, -4, -4,
+  -10, 3, 3, 33, -12, -27, -2, -5, 12, 17, 6, 10, -25, -14, 13, 6, 21, 23, 12,
+  17, -23, -6, 7, 26, 31, 65, 56, 25, -20, 98, 134, 61, 95, 68, 126, 34, -11,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+const EG_PAWN_PST: [i32; 64] = [
+  0, 0, 0, 0, 0, 0, 0, 0, 13, 8, 8, 10, 13, 0, 2, -7, 4, 7, -6, 1, 0, -5, -1,
+  -8, 13, 9, -3, -7, -7, -8, 3, -1, 32, 24, 13, 5, -2, 4, 17, 17, 94, 100, 85,
+  67, 56, 53, 82, 84, 178, 173, 158, 134, 147, 132, 165, 187, 0, 0, 0, 0, 0, 0,
+  0, 0,
+];
+
+const MG_KNIGHT_PST: [i32; 64] = [
+  -105, -21, -58, -33, -17, -28, -19, -23, -29, -53, -12, -3, -1, 18, -14, -19,
+  -23, -9, 12, 10, 19, 17, 25, -16, -13, 4, 16, 13, 28, 19, 21, -8, -9, 17, 19,
+  53, 37, 69, 18, 22, -47, 60, 37, 65, 84, 129, 73, 44, -73, -41, 72, 36, 23,
+  62, 7, -17, -167, -89, -34, -49, 61, -97, -15, -107,
+];
+
+const EG_KNIGHT_PST: [i32; 64] = [
+  -29, -51, -23, -15, -22, -18, -50, -64, -42, -20, -10, -5, -2, -20, -23, -44,
+  -23, -3, -1, 15, 10, -3, -20, -22, -18, -6, 16, 25, 16, 17, 4, -18, -17, 3,
+  22, 22, 22, 11, 8, -18, -24, -20, 10, 9, -1, -9, -19, -41, -25, -8, -25, -2,
+  -9, -25, -24, -52, -58, -38, -13, -28, -31, -27, -63, -99,
+];
+
+const MG_BISHOP_PST: [i32; 64] = [
+  -33, -3, -14, -21, -13, -12, -39, -21, 4, 15, 16, 0, 7, 21, 33, 1, 0, 15, 15,
+  15, 14, 27, 18, 10, -6, 13, 13, 26, 34, 12, 10, 4, -4, 5, 19, 50, 37, 37, 7,
+  -2, -16, 37, 43, 40, 35, 50, 37, -2, -26, 16, -18, -13, 30, 59, 18, -47, -29,
+  4, -82, -37, -25, -42, 7, -8,
+];
+
+const EG_BISHOP_PST: [i32; 64] = [
+  -23, -9, -23, -5, -9, -16, -5, -17, -14, -18, -7, -1, 4, -9, -15, -27, -12,
+  -3, 8, 10, 13, 3, -7, -15, -6, 3, 13, 19, 7, 10, -3, -9, -3, 9, 12, 9, 14,
+  10, 3, 2, 2, -8, 0, -1, -2, 6, 0, 4, -8, -4, 7, -12, -3, -13, -4, -14, -14,
+  -21, -11, -8, -7, -9, -17, -24,
+];
+
+const MG_ROOK_PST: [i32; 64] = [
+  -19, -13, 1, 17, 16, 7, -37, -26, -44, -16, -20, -9, -1, 11, -6, -71, -45,
+  -25, -16, -17, 3, 0, -5, -33, -36, -26, -12, -1, 9, -7, 6, -23, -24, -11, 7,
+  26, 24, 35, -8, -20, -5, 19, 26, 36, 17, 45, 61, 16, 27, 32, 58, 62, 80, 67,
+  26, 44, 32, 42, 32, 51, 63, 9, 31, 43,
+];
+
+const EG_ROOK_PST: [i32; 64] = [
+  -9, 2, 3, -1, -5, -13, 4, -20, -6, -6, 0, 2, -9, -9, -11, -3, -4, 0, -5, -1,
+  -7, -12, -8, -16, 3, 5, 8, 4, -5, -6, -8, -11, 4, 3, 13, 1, 2, 1, -1, 2, 7,
+  7, 7, 5, 4, -3, -5, -3, 11, 13, 13, 11, -3, 3, 8, 3, 13, 10, 18, 15, 12, 12,
+  8, 5,
+];
+
+const MG_QUEEN_PST: [i32; 64] = [
+  -1, -18, -9, 10, -15, -25, -31, -50, -35, -8, 11, 2, 8, 15, -3, 1, -14, 2,
+  -11, -2, -5, 2, 14, 5, -9, -26, -9, -10, -2, -4, 3, -3, -27, -27, -16, -16,
+  -1, 17, -2, 1, -13, -17, 7, 8, 29, 56, 47, 57, -24, -39, -5, 1, -16, 57, 28,
+  54, -28, 0, 29, 12, 59, 44, 43, 45,
+];
+
+const EG_QUEEN_PST: [i32; 64] = [
+  -33, -28, -22, -43, -5, -32, -20, -41, -22, -23, -30, -16, -16, -23, -36,
+  -32, -16, -27, 15, 6, 9, 17, 10, 5, -18, 28, 19, 47, 31, 34, 39, 23, 3, 22,
+  24, 45, 57, 40, 57, 36, -20, 6, 9, 49, 47, 35, 19, 9, -17, 20, 32, 41, 58,
+  25, 30, 0, -9, 22, 22, 27, 27, 19, 10, 20,
+];
+
+// King stays tucked on the wings in MG, then centralizes aggressively in EG
+const MG_KING_PST: [i32; 64] = [
+  -15, 36, 12, -54, 8, -28, 24, 14, 1, 7, -8, -64, -43, -16, 9, 8, -14, -14,
+  -22, -46, -44, -30, -15, -27, -49, -1, -27, -39, -46, -44, -33, -51, -17,
+  -20, -12, -27, -30, -25, -14, -36, -9, 24, 2, -16, -20, 6, 22, -22, 29, -1,
+  -20, -7, -8, -4, -38, -29, -65, 23, 16, -15, -56, -34, 2, 13,
+];
+
+const EG_KING_PST: [i32; 64] = [
+  -53, -34, -21, -11, -28, -14, -24, -43, -27, -11, 4, 13, 14, 4, -5, -17, -19,
+  -3, 11, 21, 23, 16, 7, -9, -18, -4, 21, 24, 27, 23, 9, -11, -8, 22, 24, 27,
+  26, 33, 26, 3, 10, 17, 23, 15, 20, 45, 44, 13, -12, 17, 14, 17, 17, 38, 23,
+  11, -74, -35, -18, -18, -11, 15, 4, -17,
+];
+
+#[inline(always)]
+const fn mg_pst(piece_ix: usize, sq: usize) -> i32 {
+  match piece_ix {
+    0 => MG_PAWN_PST[sq],
+    1 => MG_KNIGHT_PST[sq],
+    2 => MG_BISHOP_PST[sq],
+    3 => MG_ROOK_PST[sq],
+    4 => MG_QUEEN_PST[sq],
+    5 => MG_KING_PST[sq],
+    _ => 0,
+  }
+}
+
+#[inline(always)]
+const fn eg_pst(piece_ix: usize, sq: usize) -> i32 {
+  match piece_ix {
+    0 => EG_PAWN_PST[sq],
+    1 => EG_KNIGHT_PST[sq],
+    2 => EG_BISHOP_PST[sq],
+    3 => EG_ROOK_PST[sq],
+    4 => EG_QUEEN_PST[sq],
+    5 => EG_KING_PST[sq],
+    _ => 0,
+  }
+}
+
+const FILES: [Bitboard; 8] = [
+  FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H,
+];
+
+const fn generate_passed_pawn_masks() -> [[Bitboard; 64]; 2] {
+  let mut masks = [[0; 64]; 2];
+  let mut sq = 0;
+
+  while sq < 64 {
+    let rank = sq / 8;
+    let file = sq % 8;
+
+    // Adjacent files + own file
+    let mut file_span = FILES[file];
+    if file > 0 {
+      file_span |= FILES[file - 1];
+    }
+    if file < 7 {
+      file_span |= FILES[file + 1];
+    }
+
+    // White: all ranks strictly ahead (`r > rank`)
+    let mut w_ranks = 0u64;
+    let mut r = rank + 1;
+    while r < 8 {
+      w_ranks |= RANK_1 << (r * 8);
+      r += 1;
+    }
+    masks[Color::White as usize][sq] = file_span & w_ranks;
+
+    // Black: all ranks strictly ahead (`r < rank`)
+    let mut b_ranks = 0u64;
+    let mut r = 0;
+    while r < rank {
+      b_ranks |= RANK_1 << (r * 8);
+      r += 1;
+    }
+    masks[Color::Black as usize][sq] = file_span & b_ranks;
+
+    sq += 1;
+  }
+
+  masks
+}
+
+pub const PASSED_PAWN_MASKS: [[Bitboard; 64]; 2] = generate_passed_pawn_masks();
+
+// Passed pawn bonuses indexed by relative rank (0..=7, where rank 6 is one step
+// from promotion)
+const PASSED_PAWN_MG: [i32; 8] = [0, 5, 10, 20, 35, 60, 100, 0];
+const PASSED_PAWN_EG: [i32; 8] = [0, 10, 20, 40, 70, 120, 200, 0];
+
+const BISHOP_PAIR_MG: i32 = 30;
+const BISHOP_PAIR_EG: i32 = 50;
+const ROOK_OPEN_FILE_MG: i32 = 20;
+const ROOK_SEMI_OPEN_FILE_MG: i32 = 10;
+
 impl Board {
-  /// Static evaluation in centipawns from the perspective of
+  /// Evaluates middlegame king safety for `color` (pawn shield, open files,
+  /// enemy zone attacks).
+  fn evaluate_king_safety(&self, color: Color) -> i32 {
+    let Some(king_sq) = self.king_square(color) else {
+      return 0;
+    };
+
+    let us = color as usize;
+    let them = color.flip() as usize;
+    let our_pawns = self.pieces[us][Piece::Pawn as usize];
+    let their_pawns = self.pieces[them][Piece::Pawn as usize];
+    let all_pawns = our_pawns | their_pawns;
+
+    let king_file = king_sq % 8;
+    let king_rank = king_sq / 8;
+    let mut safety = 0;
+
+    let min_file = king_file.saturating_sub(1);
+    let max_file = (king_file + 1).min(7);
+
+    for f in min_file..=max_file {
+      let file_mask = FILES[f];
+
+      // Open / semi-open file penalties near the king
+      if (all_pawns & file_mask) == 0 {
+        safety -= 25;
+      } else if (our_pawns & file_mask) == 0 {
+        safety -= 15;
+      }
+
+      // Pawn shield directly in front of the king (1 or 2 ranks ahead)
+      let shield_mask = match color {
+        Color::White if king_rank <= 2 => {
+          file_mask
+            & ((RANK_1 << ((king_rank + 1) * 8))
+              | (RANK_1 << ((king_rank + 2) * 8)))
+        },
+        Color::Black if king_rank >= 5 => {
+          file_mask
+            & ((RANK_1 << ((king_rank - 1) * 8))
+              | (RANK_1 << ((king_rank - 2) * 8)))
+        },
+        _ => 0,
+      };
+
+      if (our_pawns & shield_mask) != 0 {
+        safety += 12;
+      }
+    }
+
+    // Count enemy non-pawn pieces attacking the 8-square king zone
+    let king_zone = KING_ATTACKS[king_sq];
+    let occ = self.all_pieces();
+    let mut enemy_attackers = 0;
+
+    let mut knights = self.pieces[them][Piece::Knight as usize];
+    while knights != 0 {
+      if (KNIGHT_ATTACKS[pop_lsb(&mut knights)] & king_zone) != 0 {
+        enemy_attackers += 2;
+      }
+    }
+    let mut bishops = self.pieces[them][Piece::Bishop as usize];
+    while bishops != 0 {
+      if (bishop_attacks(pop_lsb(&mut bishops), occ) & king_zone) != 0 {
+        enemy_attackers += 2;
+      }
+    }
+    let mut rooks = self.pieces[them][Piece::Rook as usize];
+    while rooks != 0 {
+      if (rook_attacks(pop_lsb(&mut rooks), occ) & king_zone) != 0 {
+        enemy_attackers += 3;
+      }
+    }
+    let mut queens = self.pieces[them][Piece::Queen as usize];
+    while queens != 0 {
+      if (queen_attacks(pop_lsb(&mut queens), occ) & king_zone) != 0 {
+        enemy_attackers += 5;
+      }
+    }
+
+    // Quadratic scaling: 1 attacker is mild, 3+ attackers is a serious mating
+    // attack
+    safety -= enemy_attackers * enemy_attackers;
+    safety
+  }
+
+  /// Tapered static evaluation in centipawns from the perspective of
   /// `self.side_to_move`.
   pub fn evaluate(&self) -> i32 {
-    let mut score = 0;
+    let mut mg_score = 0;
+    let mut eg_score = 0;
+    let mut phase = 0;
 
+    let w_pawns = self.pieces[Color::White as usize][Piece::Pawn as usize];
+    let b_pawns = self.pieces[Color::Black as usize][Piece::Pawn as usize];
+    let all_pawns = w_pawns | b_pawns;
+
+    // 1. Material + Piece-Square Tables + Game Phase accumulation
     for p in 0..6 {
-      // White pieces
       let mut w_bb = self.pieces[Color::White as usize][p];
       while w_bb != 0 {
         let sq = pop_lsb(&mut w_bb);
-        score += PIECE_VALUES[p] + pst_bonus(p, sq);
+        mg_score += MG_PIECE_VALUES[p] + mg_pst(p, sq);
+        eg_score += EG_PIECE_VALUES[p] + eg_pst(p, sq);
+        phase += PHASE_WEIGHTS[p];
       }
 
-      // Black pieces (mirror rank via `sq ^ 56`)
       let mut b_bb = self.pieces[Color::Black as usize][p];
       while b_bb != 0 {
         let sq = pop_lsb(&mut b_bb);
-        score -= PIECE_VALUES[p] + pst_bonus(p, sq ^ 56);
+        let mirrored = sq ^ 56;
+        mg_score -= MG_PIECE_VALUES[p] + mg_pst(p, mirrored);
+        eg_score -= EG_PIECE_VALUES[p] + eg_pst(p, mirrored);
+        phase += PHASE_WEIGHTS[p];
       }
     }
 
+    // 2. Passed Pawns
+    let mut wp = w_pawns;
+    while wp != 0 {
+      let sq = pop_lsb(&mut wp);
+      if (PASSED_PAWN_MASKS[Color::White as usize][sq] & b_pawns) == 0 {
+        let rel_rank = sq / 8;
+        mg_score += PASSED_PAWN_MG[rel_rank];
+        eg_score += PASSED_PAWN_EG[rel_rank];
+      }
+    }
+
+    let mut bp = b_pawns;
+    while bp != 0 {
+      let sq = pop_lsb(&mut bp);
+      if (PASSED_PAWN_MASKS[Color::Black as usize][sq] & w_pawns) == 0 {
+        let rel_rank = 7 - (sq / 8);
+        mg_score -= PASSED_PAWN_MG[rel_rank];
+        eg_score -= PASSED_PAWN_EG[rel_rank];
+      }
+    }
+
+    // 3. Bishop Pair Bonus
+    if self.pieces[Color::White as usize][Piece::Bishop as usize].count_ones()
+      >= 2
+    {
+      mg_score += BISHOP_PAIR_MG;
+      eg_score += BISHOP_PAIR_EG;
+    }
+    if self.pieces[Color::Black as usize][Piece::Bishop as usize].count_ones()
+      >= 2
+    {
+      mg_score -= BISHOP_PAIR_MG;
+      eg_score -= BISHOP_PAIR_EG;
+    }
+
+    // 4. Rook Open & Semi-Open File Bonuses
+    let mut wr = self.pieces[Color::White as usize][Piece::Rook as usize];
+    while wr != 0 {
+      let file_mask = FILES[pop_lsb(&mut wr) % 8];
+      if (all_pawns & file_mask) == 0 {
+        mg_score += ROOK_OPEN_FILE_MG;
+      } else if (w_pawns & file_mask) == 0 {
+        mg_score += ROOK_SEMI_OPEN_FILE_MG;
+      }
+    }
+
+    let mut br = self.pieces[Color::Black as usize][Piece::Rook as usize];
+    while br != 0 {
+      let file_mask = FILES[pop_lsb(&mut br) % 8];
+      if (all_pawns & file_mask) == 0 {
+        mg_score -= ROOK_OPEN_FILE_MG;
+      } else if (b_pawns & file_mask) == 0 {
+        mg_score -= ROOK_SEMI_OPEN_FILE_MG;
+      }
+    }
+
+    // 5. Middlegame King Safety
+    mg_score += self.evaluate_king_safety(Color::White);
+    mg_score -= self.evaluate_king_safety(Color::Black);
+
+    // 6. Linear Tapered Interpolation between Middlegame and Endgame
+    let clamped_phase = phase.min(MAX_PHASE);
+    let tapered = (mg_score * clamped_phase
+      + eg_score * (MAX_PHASE - clamped_phase))
+      / MAX_PHASE;
+
     match self.side_to_move {
-      Color::White => score,
-      Color::Black => -score,
+      Color::White => tapered,
+      Color::Black => -tapered,
     }
   }
+}
 
+impl Board {
   /// Scores moves so alpha-beta examines captures and promotions first.
   fn score_move(&self, mv: Move) -> i32 {
     let mut score = 0;
@@ -1504,6 +1842,52 @@ const fn pst_bonus(piece_ix: usize, sq: usize) -> i32 {
     0 => PAWN_PST[sq],
     1 => KNIGHT_PST[sq],
     _ => 0,
+  }
+}
+
+#[cfg(test)]
+mod tapered_eval_tests {
+  use super::*;
+
+  #[test]
+  fn test_symmetry_and_positional_bonuses() {
+    init_magic_bitboards();
+
+    // 1. Starting position must be strictly 0 (symmetric tables & king safety)
+    let start = Board::start_pos();
+    assert_eq!(start.evaluate(), 0);
+
+    // 2. Passed pawn on 6th rank should score higher than a blocked non-passed
+    //    pawn
+    let passed = Board::from_fen("4k3/8/4P3/8/8/8/8/4K3 w - - 0 1").unwrap();
+    let blocked = Board::from_fen("4k3/4p3/4P3/8/8/8/8/4K3 w - - 0 1").unwrap();
+    assert!(
+      passed.evaluate() > blocked.evaluate() + 150,
+      "Passed pawn should receive substantial endgame bonus"
+    );
+
+    // 3. King centralization in endgame vs cornering
+    let centralized_king =
+      Board::from_fen("7k/8/8/4K3/8/8/8/8 w - - 0 1").unwrap();
+    let cornered_king = Board::from_fen("7k/8/8/8/8/8/8/K7 w - - 0 1").unwrap();
+    assert!(
+      centralized_king.evaluate() > cornered_king.evaluate(),
+      "Endgame king should prefer center over corner"
+    );
+
+    // 4. Intact pawn shield in middlegame vs exposed king
+    let shielded = Board::from_fen(
+      "r1bq1rk1/pppp1ppp/2n2n2/4p3/4P3/2N2N2/PPPP1PPP/R1BQ1RK1 w - - 0 1",
+    )
+    .unwrap();
+    let exposed = Board::from_fen(
+      "r1bq1rk1/pppp1ppp/2n2n2/4p3/4P3/2N2N2/PPPP3P/R1BQ1RK1 w - - 0 1",
+    )
+    .unwrap();
+    assert!(
+      shielded.evaluate() > exposed.evaluate(),
+      "Intact king pawn shield should score higher in middlegame"
+    );
   }
 }
 
@@ -2672,8 +3056,9 @@ mod see_tests {
       Arc::new(AtomicBool::new(false)),
     );
     let score = quiescence(&board, -INF, INF, &mut state);
+    assert_eq!(score, board.evaluate());
     assert!(
-      score >= 680,
+      score >= board.evaluate(),
       "Quiescence should stand pat rather than blunder Queen: {}",
       score
     );
