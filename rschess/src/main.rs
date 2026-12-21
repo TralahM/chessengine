@@ -1511,71 +1511,8 @@ const fn pst_bonus(piece_ix: usize, sq: usize) -> i32 {
 const INF: i32 = 100_000;
 const MATE_SCORE: i32 = 90_000;
 
-/// Negamax search with alpha-beta pruning.
-pub fn alpha_beta(
-  board: &Board,
-  depth: u32,
-  mut alpha: i32,
-  beta: i32,
-  ply: u32,
-) -> i32 {
-  if depth == 0 {
-    return board.evaluate();
-  }
-
-  let mut moves = board.generate_pseudo_legal_moves();
-  moves.sort_by_cached_key(|&mv| -board.score_move(mv));
-
-  let mut legal_moves = 0;
-
-  for mv in moves {
-    if let Some(next) = board.make_move(mv) {
-      legal_moves += 1;
-      let score = -alpha_beta(&next, depth - 1, -beta, -alpha, ply + 1);
-      if score >= beta {
-        return beta; // Beta cutoff
-      }
-      if score > alpha {
-        alpha = score;
-      }
-    }
-  }
-
-  if legal_moves == 0 {
-    return if board.is_in_check(board.side_to_move) {
-      -MATE_SCORE + (ply as i32) // Prefer faster checkmates
-    } else {
-      0 // Stalemate
-    };
-  }
-
-  alpha
-}
-
-/// Finds the best legal move at `depth` and returns `(best_move, score_cp)`.
-pub fn find_best_move(board: &Board, depth: u32) -> Option<(Move, i32)> {
-  let mut moves = board.generate_pseudo_legal_moves();
-  moves.sort_by_cached_key(|&mv| -board.score_move(mv));
-
-  let mut best_move = None;
-  let mut alpha = -INF;
-  let beta = INF;
-
-  for mv in moves {
-    if let Some(next) = board.make_move(mv) {
-      let score = -alpha_beta(&next, depth - 1, -beta, -alpha, 1);
-      if score > alpha || best_move.is_none() {
-        alpha = score;
-        best_move = Some(mv);
-      }
-    }
-  }
-
-  best_move.map(|mv| (mv, alpha))
-}
-
 #[cfg(test)]
-mod search_and_zobrist_tests {
+mod zobrist_tests {
   use super::*;
 
   #[test]
@@ -1594,19 +1531,6 @@ mod search_and_zobrist_tests {
         mv.to_uci()
       );
     }
-  }
-
-  #[test]
-  fn test_find_mate_in_one() {
-    // White Queen on H5, Bishop on C4 -> Qxf7# (Scholar's Mate)
-    let fen =
-      "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
-    let board = Board::from_fen(fen).unwrap();
-
-    let (best_mv, score) =
-      find_best_move(&board, 2).expect("Should find legal move");
-    assert_eq!(best_mv.to_uci(), "h5f7");
-    assert!(score > 80_000);
   }
 }
 
@@ -1661,6 +1585,57 @@ impl TranspositionTable {
     if should_replace {
       self.entries[idx] = Some(entry);
     }
+  }
+}
+
+impl TranspositionTable {
+  /// Walks the Transposition Table starting from `root` to extract the
+  /// Principal Variation. Validates move legality and stops on hash
+  /// collisions, missing entries, or repetitions.
+  pub fn extract_pv(&self, root: &Board, max_len: usize) -> Vec<Move> {
+    let mut pv = Vec::with_capacity(max_len);
+    let mut current = *root;
+    let mut seen_hashes = Vec::with_capacity(max_len);
+
+    while pv.len() < max_len {
+      if seen_hashes.contains(&current.hash) {
+        break;
+      }
+      seen_hashes.push(current.hash);
+
+      let Some(entry) = self.probe(current.hash) else {
+        break;
+      };
+      let Some(mv) = entry.best_move else {
+        break;
+      };
+
+      // Verify the TT move is genuinely legal on `current` (guards against
+      // 64-bit hash collisions)
+      if !current.generate_legal_moves().contains(&mv) {
+        break;
+      }
+
+      let Some(next) = current.make_move(mv) else {
+        break;
+      };
+
+      pv.push(mv);
+      current = next;
+    }
+
+    pv
+  }
+
+  /// Formats the extracted PV moves as a space-separated UCI string (e.g.,
+  /// "e1e8 f8e8 e2e8").
+  pub fn format_pv(&self, root: &Board, max_len: usize) -> String {
+    self
+      .extract_pv(root, max_len)
+      .into_iter()
+      .map(|mv| mv.to_uci())
+      .collect::<Vec<_>>()
+      .join(" ")
   }
 }
 
@@ -1748,20 +1723,14 @@ pub fn uci_loop() {
         board = handle_position(&tokens, &mut st);
       },
       "go" => {
-        let mut depth = 5u32;
-        if let Some(pos) = tokens.iter().position(|&t| t == "depth") {
-          if let Some(d_str) = tokens.get(pos + 1) {
-            if let Ok(d) = d_str.parse::<u32>() {
-              depth = d;
-            }
-          }
-        }
-        if let Some(best) = search_iterative(&board, depth, &mut st) {
+        let limits = parse_go_limits(&tokens);
+        if let Some(best) = search_iterative(&board, limits, &mut st) {
           println!("bestmove {}", best.to_uci());
         } else {
           println!("bestmove 0000");
         }
       },
+
       "quit" => break,
       _ => {},
     }
@@ -2097,26 +2066,7 @@ pub fn queen_attacks(sq: usize, occupancy: Bitboard) -> Bitboard {
 
 const MAX_PLY: usize = 64;
 
-pub struct SearchState {
-  pub tt:        TranspositionTable,
-  pub killers:   [[Option<Move>; 2]; MAX_PLY],
-  pub history:   [[[i32; 64]; 64]; 2],
-  /// Stack of Zobrist hashes from game history + current search path.
-  pub rep_stack: Vec<u64>,
-  pub nodes:     u64,
-}
-
 impl SearchState {
-  pub fn new(tt_size_pow2: usize) -> Self {
-    Self {
-      tt:        TranspositionTable::new(tt_size_pow2),
-      killers:   [[None; 2]; MAX_PLY],
-      history:   [[[0; 64]; 64]; 2],
-      rep_stack: Vec::with_capacity(256),
-      nodes:     0,
-    }
-  }
-
   /// Resets transient search heuristics at the start of a new search.
   pub fn clear_heuristics(&mut self) {
     self.killers = [[None; 2]; MAX_PLY];
@@ -2264,8 +2214,6 @@ mod magic_tests {
   }
 }
 
-use std::fmt;
-
 impl Board {
   /// Returns the Unicode symbol for the piece occupying `sq`, if any.
   fn unicode_piece_at(&self, sq: usize) -> Option<(Color, &'static str)> {
@@ -2337,8 +2285,8 @@ impl Board {
   }
 }
 
-impl fmt::Display for Board {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for Board {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     // 24-bit ANSI TrueColor codes for high-contrast wooden squares
     const LIGHT_BG: &str = "\x1b[48;2;240;217;181m"; // #F0D9B5 (warm cream)
     const DARK_BG: &str = "\x1b[48;2;181;136;99m"; // #B58863 (classic wood)
@@ -2538,8 +2486,12 @@ mod nmp_lmr_tests {
     tactic.hash = tactic.compute_hash();
 
     let mut state = SearchState::new(18);
+    let limits = SearchLimits {
+      depth: Some(6),
+      ..Default::default()
+    };
     let best =
-      search_iterative(&tactic, 6, &mut state).expect("Should find mate");
+      search_iterative(&tactic, limits, &mut state).expect("Should find mate");
     assert_eq!(best.to_uci(), "h5f7");
   }
 }
@@ -2724,41 +2676,6 @@ impl Board {
   }
 }
 
-/// Searches capture/promotion chains until a quiet position is reached.
-pub fn quiescence(board: &Board, mut alpha: i32, beta: i32) -> i32 {
-  let stand_pat = board.evaluate();
-  if stand_pat >= beta {
-    return beta;
-  }
-  if stand_pat > alpha {
-    alpha = stand_pat;
-  }
-
-  let mut moves = board.generate_pseudo_legal_moves();
-  // Keep only captures and promotions
-  moves.retain(|&mv| mv.is_capture() || mv.is_promotion());
-  moves.sort_by_cached_key(|&mv| -board.score_move(mv));
-
-  for mv in moves {
-    // SEE Pruning: skip losing captures (e.g., QxP defended by a pawn)
-    if !mv.is_promotion() && board.see(mv) < 0 {
-      continue;
-    }
-
-    if let Some(next) = board.make_move(mv) {
-      let score = -quiescence(&next, -beta, -alpha);
-      if score >= beta {
-        return beta;
-      }
-      if score > alpha {
-        alpha = score;
-      }
-    }
-  }
-
-  alpha
-}
-
 #[cfg(test)]
 mod see_tests {
   use super::*;
@@ -2793,7 +2710,8 @@ mod see_tests {
     // than blundering Queen
     let fen = "4k3/8/3p4/4p3/8/4Q3/8/4K3 w - - 0 1";
     let board = Board::from_fen(fen).unwrap();
-    let score = quiescence(&board, -INF, INF);
+    let mut state = SearchState::new(18);
+    let score = quiescence(&board, -INF, INF, &mut state);
     assert!(
       score >= 680,
       "Quiescence should stand pat rather than blunder Queen: {}",
@@ -2921,7 +2839,7 @@ mod fen_and_repetition_tests {
 /// Negamax with Alpha-Beta pruning, Transposition Table, and Quiescence Search.
 pub fn alpha_beta_tt(
   board: &Board,
-  mut depth: u32,
+  orig_depth: u32,
   mut alpha: i32,
   beta: i32,
   ply: usize,
@@ -2941,20 +2859,22 @@ pub fn alpha_beta_tt(
 
   let in_check = board.is_in_check(board.side_to_move);
 
-  // Check Extension: extend 1 ply when in check (bounded by MAX_PLY to prevent
-  // stack overflow)
-  if in_check && ply < MAX_PLY - 1 {
-    depth += 1;
-  }
+  // Check Extension: extend 1 ply when in check, keeping `orig_depth` intact
+  // for TT storage
+  let search_depth = if in_check && ply < MAX_PLY - 1 {
+    orig_depth + 1
+  } else {
+    orig_depth
+  };
 
   let orig_alpha = alpha;
   let is_pv = beta - alpha > 1;
   let mut tt_move = None;
 
-  // 1. Probe Transposition Table
+  // 1. Probe Transposition Table using nominal `orig_depth`
   if let Some(entry) = state.tt.probe(board.hash) {
     tt_move = entry.best_move;
-    if entry.depth >= depth && ply > 0 && !is_pv {
+    if entry.depth >= orig_depth && ply > 0 && !is_pv {
       let mut score = entry.score;
       if score > MATE_SCORE - 1000 {
         score -= ply as i32;
@@ -2973,8 +2893,8 @@ pub fn alpha_beta_tt(
 
   // 2. Drop into Quiescence Search at horizon (guaranteed not to be in check
   //    here)
-  if depth == 0 {
-    return quiescence(board, alpha, beta);
+  if search_depth == 0 {
+    return quiescence(board, alpha, beta, state);
   }
 
   // 3. Null Move Pruning (NMP)
@@ -2983,14 +2903,14 @@ pub fn alpha_beta_tt(
     && ply > 0
     && !is_pv
     && !in_check
-    && depth >= 1 + NULL_MOVE_R
+    && search_depth >= 1 + NULL_MOVE_R
     && board.has_non_pawn_material(board.side_to_move)
   {
     let null_board = board.make_null_move();
     state.rep_stack.push(null_board.hash);
     let null_score = -alpha_beta_tt(
       &null_board,
-      depth - 1 - NULL_MOVE_R,
+      search_depth - 1 - NULL_MOVE_R,
       -beta,
       -beta + 1,
       ply + 1,
@@ -3030,10 +2950,17 @@ pub fn alpha_beta_tt(
       let mut score;
 
       if legal_moves == 1 {
-        score =
-          -alpha_beta_tt(&next, depth - 1, -beta, -alpha, ply + 1, true, state);
+        score = -alpha_beta_tt(
+          &next,
+          search_depth - 1,
+          -beta,
+          -alpha,
+          ply + 1,
+          true,
+          state,
+        );
       } else {
-        let can_reduce = depth >= 3
+        let can_reduce = search_depth >= 3
           && legal_moves >= 4
           && is_quiet
           && !in_check
@@ -3041,8 +2968,8 @@ pub fn alpha_beta_tt(
           && !is_killer;
 
         if can_reduce {
-          let r = lmr_reduction(depth, legal_moves);
-          let reduced_depth = depth.saturating_sub(1 + r);
+          let r = lmr_reduction(search_depth, legal_moves);
+          let reduced_depth = search_depth.saturating_sub(1 + r);
 
           score = -alpha_beta_tt(
             &next,
@@ -3057,7 +2984,7 @@ pub fn alpha_beta_tt(
           if score > alpha {
             score = -alpha_beta_tt(
               &next,
-              depth - 1,
+              search_depth - 1,
               -alpha - 1,
               -alpha,
               ply + 1,
@@ -3068,7 +2995,7 @@ pub fn alpha_beta_tt(
         } else {
           score = -alpha_beta_tt(
             &next,
-            depth - 1,
+            search_depth - 1,
             -alpha - 1,
             -alpha,
             ply + 1,
@@ -3080,7 +3007,7 @@ pub fn alpha_beta_tt(
         if score > alpha && score < beta {
           score = -alpha_beta_tt(
             &next,
-            depth - 1,
+            search_depth - 1,
             -beta,
             -alpha,
             ply + 1,
@@ -3102,7 +3029,7 @@ pub fn alpha_beta_tt(
       if alpha >= beta {
         if is_quiet {
           state.record_killer(ply, mv);
-          state.record_history(board.side_to_move, mv, depth);
+          state.record_history(board.side_to_move, mv, search_depth);
         }
         break;
       }
@@ -3117,7 +3044,7 @@ pub fn alpha_beta_tt(
     };
   }
 
-  // 5. Store result in Transposition Table
+  // 5. Store result in Transposition Table using nominal `orig_depth`
   let flag = if best_score <= orig_alpha {
     TTFlag::Alpha
   } else if best_score >= beta {
@@ -3135,7 +3062,7 @@ pub fn alpha_beta_tt(
 
   state.tt.store(TTEntry {
     key: board.hash,
-    depth,
+    depth: orig_depth,
     score: stored_score,
     flag,
     best_move,
@@ -3144,24 +3071,257 @@ pub fn alpha_beta_tt(
   best_score
 }
 
+#[cfg(test)]
+mod aspiration_and_extension_tests {
+  use super::*;
+
+  #[test]
+  fn test_check_extension_finds_deep_forcing_mate() {
+    init_magic_bitboards();
+    // f8 is empty so 1. Re8+ is check! Black's only legal move is 1... Rxe8,
+    // followed by 2. Qxe8#
+    let fen = "2r3k1/5ppp/8/8/8/8/4RPPP/4Q1K1 w - - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+    println!(
+      "Initial legal moves from parsed fen: {:#?}",
+      board
+        .generate_legal_moves()
+        .into_iter()
+        .map(|s| s.to_uci())
+        .collect::<Vec<_>>()
+        .join(", ")
+    );
+
+    // Step-by-step tactical line verification: 1. Re8+ Rxe8 2. Qxe8#
+    let re8 = parse_uci_move(&board, "e2e8").expect("e2e8 must be legal");
+    let b1 = board.make_move(re8).expect("e2e8 make_move");
+    assert!(
+      b1.is_in_check(Color::Black),
+      "Black must be in check after 1. Re8+"
+    );
+    assert_eq!(
+      b1.generate_legal_moves().len(),
+      1,
+      "Black must have only 1 legal reply (1... Rxe8)"
+    );
+
+    let rxe8 = parse_uci_move(&b1, "c8e8").expect("c8e8 must be legal");
+    let b2 = b1.make_move(rxe8).expect("c8e8 make_move");
+
+    let qxe8 = parse_uci_move(&b2, "e1e8").expect("e1e8 must be legal");
+    let b3 = b2.make_move(qxe8).expect("e1e8 make_move");
+    assert!(
+      b3.is_in_check(Color::Black),
+      "Black must be in check after 2. Qxe8#"
+    );
+    assert_eq!(
+      b3.generate_legal_moves().len(),
+      0,
+      "Black must have 0 legal moves after 2. Qxe8#"
+    );
+
+    // Verify the search engine finds 1. Re8+ and the full mate-in-2 PV
+    let mut state = SearchState::new(18);
+    let limits = SearchLimits {
+      depth: Some(3),
+      ..Default::default()
+    };
+    let best = search_iterative(&board, limits, &mut state)
+      .expect("Should find back-rank mate");
+    assert_eq!(best.to_uci(), "e2e8");
+
+    let pv_str = state.tt.format_pv(&board, 10);
+    assert_eq!(pv_str, "e2e8 c8e8 e1e8");
+  }
+
+  #[test]
+  fn test_aspiration_windows_handle_tactical_swing() {
+    init_magic_bitboards();
+    // Kiwipete tactical middlegame searched to depth 6 with aspiration windows
+    // active
+    let fen =
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+
+    let mut state = SearchState::new(18);
+    let limits = SearchLimits {
+      depth: Some(6),
+      ..Default::default()
+    };
+    let best = search_iterative(&board, limits, &mut state);
+    assert!(
+      best.is_some(),
+      "Aspiration window search should return a valid move"
+    );
+  }
+}
+
+use std::time::{Duration, Instant};
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct SearchLimits {
+  pub depth:     Option<u32>,
+  pub movetime:  Option<u64>,
+  pub wtime:     Option<u64>,
+  pub btime:     Option<u64>,
+  pub winc:      Option<u64>,
+  pub binc:      Option<u64>,
+  pub movestogo: Option<u32>,
+}
+
+impl SearchLimits {
+  /// Calculates the hard deadline for this search based on side to move and
+  /// clock settings.
+  pub fn compute_deadline(&self, side: Color) -> Option<Instant> {
+    let now = Instant::now();
+
+    // 1. Fixed time per move (`go movetime X`)
+    if let Some(mt) = self.movetime {
+      // Reserve a 15ms safety buffer for I/O and thread scheduling
+      let safe_ms = mt.saturating_sub(15).max(1);
+      return Some(now + Duration::from_millis(safe_ms));
+    }
+
+    // 2. Game clock (`go wtime X btime Y winc A binc B [movestogo N]`)
+    let (time_left, inc) = match side {
+      Color::White => (self.wtime, self.winc.unwrap_or(0)),
+      Color::Black => (self.btime, self.binc.unwrap_or(0)),
+    };
+
+    if let Some(rem_ms) = time_left {
+      let moves_to_go = self.movestogo.unwrap_or(30).max(1) as u64;
+      // Allocate 1/N of remaining time + 75% of increment, capped at 50% of
+      // total clock
+      let base_alloc = rem_ms / moves_to_go + (inc * 3) / 4;
+      let max_alloc = rem_ms / 2;
+      let budget_ms = base_alloc.min(max_alloc).saturating_sub(15).max(1);
+      return Some(now + Duration::from_millis(budget_ms));
+    }
+
+    // 3. Depth-only or `go infinite` -> no time deadline
+    None
+  }
+}
+
+pub struct SearchState {
+  pub tt:        TranspositionTable,
+  pub killers:   [[Option<Move>; 2]; MAX_PLY],
+  pub history:   [[[i32; 64]; 64]; 2],
+  pub rep_stack: Vec<u64>,
+  pub nodes:     u64,
+  pub deadline:  Option<Instant>,
+  pub stopped:   bool,
+}
+
+impl SearchState {
+  pub fn new(tt_size_pow2: usize) -> Self {
+    Self {
+      tt:        TranspositionTable::new(tt_size_pow2),
+      killers:   [[None; 2]; MAX_PLY],
+      history:   [[[0; 64]; 64]; 2],
+      rep_stack: Vec::with_capacity(256),
+      nodes:     0,
+      deadline:  None,
+      stopped:   false,
+    }
+  }
+
+  /// Checks the clock every 2,048 nodes to avoid syscall overhead.
+  #[inline(always)]
+  pub fn check_time(&mut self) {
+    if (self.nodes & 2047) == 0 {
+      if let Some(deadline) = self.deadline {
+        if Instant::now() >= deadline {
+          self.stopped = true;
+        }
+      }
+    }
+  }
+}
+
+/// Searches capture/promotion chains until a quiet position is reached.
+pub fn quiescence(
+  board: &Board,
+  mut alpha: i32,
+  beta: i32,
+  state: &mut SearchState,
+) -> i32 {
+  state.nodes += 1;
+  state.check_time();
+  if state.stopped {
+    return 0;
+  }
+
+  let stand_pat = board.evaluate();
+  if stand_pat >= beta {
+    return beta;
+  }
+  if stand_pat > alpha {
+    alpha = stand_pat;
+  }
+
+  let mut moves = board.generate_pseudo_legal_moves();
+  moves.retain(|&mv| mv.is_capture() || mv.is_promotion());
+  moves.sort_by_cached_key(|&mv| -board.score_move(mv));
+
+  for mv in moves {
+    if !mv.is_promotion() && board.see(mv) < 0 {
+      continue;
+    }
+
+    if let Some(next) = board.make_move(mv) {
+      let score = -quiescence(&next, -beta, -alpha, state);
+      if state.stopped {
+        return 0;
+      }
+      if score >= beta {
+        return beta;
+      }
+      if score > alpha {
+        alpha = score;
+      }
+    }
+  }
+
+  alpha
+}
+
 /// Runs Iterative Deepening up to `max_depth`, printing UCI `info` lines along
 /// the way.
 pub fn search_iterative(
   board: &Board,
-  max_depth: u32,
+  limits: SearchLimits,
   state: &mut SearchState,
 ) -> Option<Move> {
+  let start_time = Instant::now();
   state.clear_heuristics();
+  state.stopped = false;
+  state.deadline = limits.compute_deadline(board.side_to_move);
 
   // Ensure root hash is present on the repetition stack
   if state.rep_stack.last().copied() != Some(board.hash) {
     state.rep_stack.push(board.hash);
   }
 
+  let max_depth = limits.depth.unwrap_or(MAX_PLY as u32);
   let mut best_move = None;
-  let mut prev_score = 0;
+  let mut prev_score: i32 = 0;
 
   for depth in 1..=max_depth {
+    // Soft time stop: don't start a new iteration if >60% of allocated time is
+    // already spent
+    if depth > 1 {
+      if let Some(deadline) = state.deadline {
+        let total = deadline.saturating_duration_since(start_time);
+        if start_time.elapsed() >= (total * 3) / 5 {
+          break;
+        }
+      }
+    }
+
+    // Aspiration Windows from depth 4 onward
     let mut delta = 35;
     let (mut alpha, mut beta) =
       if depth >= 4 && prev_score.abs() < MATE_SCORE - 1000 {
@@ -3175,6 +3335,10 @@ pub fn search_iterative(
 
     let score = loop {
       let s = alpha_beta_tt(board, depth, alpha, beta, 0, true, state);
+
+      if state.stopped {
+        break s;
+      }
 
       if s <= alpha {
         // Fail-low: true score is <= alpha; widen lower bound
@@ -3195,73 +3359,178 @@ pub fn search_iterative(
       }
     };
 
-    prev_score = score;
+    // Discard incomplete depth if hard deadline fired mid-search
+    if state.stopped {
+      break;
+    }
 
-    if let Some(entry) = state.tt.probe(board.hash) {
-      if let Some(mv) = entry.best_move {
-        best_move = Some(mv);
-        if score.abs() >= MATE_SCORE - 1000 {
-          let plies_to_mate = MATE_SCORE - score.abs();
-          let moves_to_mate = (plies_to_mate + 1) / 2;
-          let signed_mate = if score > 0 {
-            moves_to_mate
-          } else {
-            -moves_to_mate
-          };
-          println!(
-            "info depth {} score mate {} nodes {} pv {}",
-            depth,
-            signed_mate,
-            state.nodes,
-            mv.to_uci()
-          );
+    prev_score = score;
+    let elapsed_ms = start_time.elapsed().as_millis().max(1) as u64;
+    let nps = (state.nodes * 1000) / elapsed_ms;
+
+    // Extract full PV line by walking the Transposition Table (allow extra
+    // plies for check extensions)
+    let pv_moves = state.tt.extract_pv(board, (depth as usize) + 8);
+    if let Some(&root_best) = pv_moves.first() {
+      best_move = Some(root_best);
+      let pv_str = pv_moves
+        .iter()
+        .map(|mv| mv.to_uci())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+      if score.abs() >= MATE_SCORE - 1000 {
+        let plies_to_mate = MATE_SCORE - score.abs();
+        let moves_to_mate = (plies_to_mate + 1) / 2;
+        let signed_mate = if score > 0 {
+          moves_to_mate
         } else {
-          println!(
-            "info depth {} score cp {} nodes {} pv {}",
-            depth,
-            score,
-            state.nodes,
-            mv.to_uci()
-          );
-        }
+          -moves_to_mate
+        };
+        println!(
+          "info depth {} score mate {} nodes {} nps {} time {} pv {}",
+          depth, signed_mate, state.nodes, nps, elapsed_ms, pv_str
+        );
+      } else {
+        println!(
+          "info depth {} score cp {} nodes {} nps {} time {} pv {}",
+          depth, score, state.nodes, nps, elapsed_ms, pv_str
+        );
       }
+    }
+
+    // Stop early if a forced mate is found and no fixed depth was requested
+    if limits.depth.is_none() && score.abs() >= MATE_SCORE - 100 {
+      break;
     }
   }
 
   best_move
 }
 
+fn parse_go_limits(tokens: &[&str]) -> SearchLimits {
+  let mut limits = SearchLimits::default();
+  let mut i = 1;
+
+  while i < tokens.len() {
+    match tokens[i] {
+      "depth" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.depth = Some(v);
+          i += 1;
+        }
+      },
+      "movetime" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.movetime = Some(v);
+          i += 1;
+        }
+      },
+      "wtime" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.wtime = Some(v);
+          i += 1;
+        }
+      },
+      "btime" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.btime = Some(v);
+          i += 1;
+        }
+      },
+      "winc" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.winc = Some(v);
+          i += 1;
+        }
+      },
+      "binc" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.binc = Some(v);
+          i += 1;
+        }
+      },
+      "movestogo" => {
+        if let Some(v) = tokens.get(i + 1).and_then(|s| s.parse().ok()) {
+          limits.movestogo = Some(v);
+          i += 1;
+        }
+      },
+      _ => {},
+    }
+    i += 1;
+  }
+
+  // Default to depth 6 if `go` was sent with no limits at all
+  if limits.depth.is_none()
+    && limits.movetime.is_none()
+    && limits.wtime.is_none()
+    && limits.btime.is_none()
+    && !tokens.contains(&"infinite")
+  {
+    limits.depth = Some(6);
+  }
+
+  limits
+}
+
 #[cfg(test)]
-mod aspiration_and_extension_tests {
+mod time_management_tests {
   use super::*;
 
   #[test]
-  fn test_check_extension_finds_deep_forcing_mate() {
-    // Back-rank / forcing checkmate sequence where check extensions resolve the
-    // mate White: Kg1, Re1, Qd1 | Black: Kg8, Rf8, pawns f7, g7, h7 -> Re8
-    // Rxe8 Rxe8#
-    let fen = "5rk1/5ppp/8/8/8/8/5PPP/3QR1K1 w - - 0 1";
-    let mut board = Board::from_fen(fen).unwrap();
-    board.hash = board.compute_hash();
-
-    let mut state = SearchState::new(18);
-    // Nominal depth 3 (White Re8, Black Rxe8, White Rxe8#)
-    let best = search_iterative(&board, 3, &mut state)
-      .expect("Should find back-rank mate");
-    assert_eq!(best.to_uci(), "e1e8");
-  }
-
-  #[test]
-  fn test_aspiration_windows_handle_tactical_swing() {
-    // Kiwipete tactical middlegame searched to depth 6 with aspiration windows
-    // active
+  fn test_movetime_respects_deadline() {
+    init_magic_bitboards();
     let fen =
       "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
     let mut board = Board::from_fen(fen).unwrap();
     board.hash = board.compute_hash();
 
     let mut state = SearchState::new(18);
-    let best = search_iterative(&board, 6, &mut state);
-    assert!(best.is_some());
+    let limits = SearchLimits {
+      movetime: Some(100), // 100ms budget
+      ..Default::default()
+    };
+
+    let start = Instant::now();
+    let best = search_iterative(&board, limits, &mut state);
+    let elapsed = start.elapsed();
+
+    assert!(
+      best.is_some(),
+      "Should return a valid move before timeout"
+    );
+    assert!(
+      elapsed < Duration::from_millis(200),
+      "Search exceeded movetime budget significantly: {:?}",
+      elapsed
+    );
+  }
+}
+
+#[cfg(test)]
+mod pv_tests {
+  use super::*;
+
+  #[test]
+  fn test_full_pv_extraction() {
+    init_magic_bitboards();
+    // Alekhine's Gun mate in 2: 1. Re8 Rxe8 2. Qxe8#
+    let fen = "2r3k1/5ppp/8/8/8/8/4RPPP/4Q1K1 w - - 0 1";
+    let mut board = Board::from_fen(fen).unwrap();
+    board.hash = board.compute_hash();
+
+    let mut state = SearchState::new(18);
+    let limits = SearchLimits {
+      depth: Some(3),
+      ..Default::default()
+    };
+
+    let best =
+      search_iterative(&board, limits, &mut state).expect("Should find mate");
+    assert_eq!(best.to_uci(), "e2e8");
+
+    let pv_str = state.tt.format_pv(&board, 10);
+    assert_eq!(pv_str, "e2e8 c8e8 e1e8");
   }
 }
